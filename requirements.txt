@@ -1,0 +1,4 @@
+# No external dependencies required for basic example
+# For OpenAI LLM provider:
+openai>=1.0.0
+
