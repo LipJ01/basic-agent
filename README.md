@@ -170,9 +170,26 @@ agent = Agent(llm_provider=my_llm_provider)
 1. **User Input**: User sends a natural language message
 2. **LLM Processing**: The LLM analyzes the message and available tools
 3. **Tool Selection**: LLM decides which tool(s) to use and with what parameters
-4. **Tool Execution**: Agent executes the selected tools
+4. **Tool Execution**: Agent executes the selected tools (in parallel when multiple tools are called)
 5. **Result Processing**: Tool results are fed back to the LLM
 6. **Response Generation**: LLM generates a final response for the user
+
+## Multiple Tool Use
+
+The agent supports calling multiple tools simultaneously:
+
+- **Parallel Execution**: When multiple tools are called, they execute in parallel by default for better performance
+- **Sequential Execution**: Can be disabled by setting `parallel_tools=False` when creating the agent
+- **Order Preservation**: Tool results are returned in the same order as requested, even when executed in parallel
+- **Debug Output**: Shows clear indication when tools are executed in parallel vs sequentially
+
+Example:
+```python
+agent = Agent(llm_provider=llm_provider, parallel_tools=True)
+# Ask something that requires multiple tools:
+# "What's the weather in San Francisco and calculate 15 * 23?"
+# Both tools will execute in parallel!
+```
 
 ## Installation
 

@@ -3,6 +3,8 @@ AI Agent with Tool Use - Example Implementation
 """
 from typing import List, Dict, Any, Callable, Optional
 import json
+import concurrent.futures
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 
 class Tool:
@@ -30,7 +32,7 @@ class Tool:
 class Agent:
     """AI Agent that can use tools to accomplish tasks."""
     
-    def __init__(self, llm_provider: Optional[Callable] = None, debug: bool = False):
+    def __init__(self, llm_provider: Optional[Callable] = None, debug: bool = False, parallel_tools: bool = True):
         """
         Initialize the agent.
         
@@ -38,11 +40,13 @@ class Agent:
             llm_provider: Function that takes (messages, tools) and returns LLM response.
                           If None, uses a simple mock LLM for demonstration.
             debug: If True, print debug information about tool calls and execution flow.
+            parallel_tools: If True, execute multiple tool calls in parallel when possible.
         """
         self.tools: Dict[str, Tool] = {}
         self.llm_provider = llm_provider or self._mock_llm
         self.conversation_history: List[Dict[str, Any]] = []
         self.debug = debug
+        self.parallel_tools = parallel_tools
     
     def register_tool(self, tool: Tool):
         """Register a tool for the agent to use."""
@@ -238,51 +242,123 @@ class Agent:
             
             tool_results = []
             
-            for tool_call in llm_response["tool_calls"]:
-                function_name = tool_call["function"]["name"]
-                function_args = json.loads(tool_call["function"]["arguments"])
-                
+            # Execute tools - parallel if enabled and multiple tools
+            if self.parallel_tools and len(llm_response["tool_calls"]) > 1:
                 if self.debug:
-                    print(f"\n🔧 [TOOL CALL] {function_name}")
-                    print(f"   📥 Arguments: {json.dumps(function_args, indent=2)}")
-                    print(f"   🆔 Call ID: {tool_call['id']}")
+                    print(f"\n⚡ Executing {len(llm_response['tool_calls'])} tools in parallel...")
                 
-                if function_name in self.tools:
-                    try:
-                        result = self.tools[function_name].execute(**function_args)
-                        if self.debug:
-                            result_preview = json.dumps(result)
-                            if len(result_preview) > 200:
-                                result_preview = result_preview[:200] + "..."
-                            print(f"   ✅ Result: {result_preview}")
-                        
-                        tool_results.append({
-                            "role": "tool",
-                            "content": json.dumps(result),
-                            "tool_call_id": tool_call["id"]
-                        })
-                    except Exception as e:
-                        if self.debug:
-                            print(f"   ❌ Error: {str(e)}")
-                        tool_results.append({
-                            "role": "tool",
-                            "content": json.dumps({"error": str(e)}),
-                            "tool_call_id": tool_call["id"]
-                        })
-                else:
+                def execute_tool(tool_call):
+                    """Execute a single tool call."""
+                    function_name = tool_call["function"]["name"]
+                    function_args = json.loads(tool_call["function"]["arguments"])
+                    call_id = tool_call["id"]
+                    
                     if self.debug:
-                        print(f"   ❌ Tool '{function_name}' not found")
-                    tool_results.append({
-                        "role": "tool",
-                        "content": json.dumps({"error": f"Tool '{function_name}' not found"}),
-                        "tool_call_id": tool_call["id"]
-                    })
+                        print(f"\n🔧 [TOOL CALL] {function_name} (parallel)")
+                        print(f"   📥 Arguments: {json.dumps(function_args, indent=2)}")
+                        print(f"   🆔 Call ID: {call_id}")
+                    
+                    if function_name in self.tools:
+                        try:
+                            result = self.tools[function_name].execute(**function_args)
+                            if self.debug:
+                                result_preview = json.dumps(result)
+                                if len(result_preview) > 200:
+                                    result_preview = result_preview[:200] + "..."
+                                print(f"   ✅ Result: {result_preview}")
+                            
+                            return {
+                                "role": "tool",
+                                "content": json.dumps(result),
+                                "tool_call_id": call_id
+                            }
+                        except Exception as e:
+                            if self.debug:
+                                print(f"   ❌ Error: {str(e)}")
+                            return {
+                                "role": "tool",
+                                "content": json.dumps({"error": str(e)}),
+                                "tool_call_id": call_id
+                            }
+                    else:
+                        if self.debug:
+                            print(f"   ❌ Tool '{function_name}' not found")
+                        return {
+                            "role": "tool",
+                            "content": json.dumps({"error": f"Tool '{function_name}' not found"}),
+                            "tool_call_id": call_id
+                        }
+                
+                # Execute tools in parallel
+                with ThreadPoolExecutor(max_workers=len(llm_response["tool_calls"])) as executor:
+                    future_to_call = {
+                        executor.submit(execute_tool, tool_call): tool_call 
+                        for tool_call in llm_response["tool_calls"]
+                    }
+                    
+                    # Collect results in order
+                    results_by_id = {}
+                    for future in as_completed(future_to_call):
+                        result = future.result()
+                        results_by_id[result["tool_call_id"]] = result
+                    
+                    # Maintain order of tool calls
+                    tool_results = [
+                        results_by_id[tc["id"]] 
+                        for tc in llm_response["tool_calls"]
+                    ]
+            else:
+                # Sequential execution (original behavior)
+                if self.debug and len(llm_response["tool_calls"]) > 1:
+                    print(f"\n🔄 Executing {len(llm_response['tool_calls'])} tools sequentially...")
+                
+                for tool_call in llm_response["tool_calls"]:
+                    function_name = tool_call["function"]["name"]
+                    function_args = json.loads(tool_call["function"]["arguments"])
+                    
+                    if self.debug:
+                        print(f"\n🔧 [TOOL CALL] {function_name}")
+                        print(f"   📥 Arguments: {json.dumps(function_args, indent=2)}")
+                        print(f"   🆔 Call ID: {tool_call['id']}")
+                    
+                    if function_name in self.tools:
+                        try:
+                            result = self.tools[function_name].execute(**function_args)
+                            if self.debug:
+                                result_preview = json.dumps(result)
+                                if len(result_preview) > 200:
+                                    result_preview = result_preview[:200] + "..."
+                                print(f"   ✅ Result: {result_preview}")
+                            
+                            tool_results.append({
+                                "role": "tool",
+                                "content": json.dumps(result),
+                                "tool_call_id": tool_call["id"]
+                            })
+                        except Exception as e:
+                            if self.debug:
+                                print(f"   ❌ Error: {str(e)}")
+                            tool_results.append({
+                                "role": "tool",
+                                "content": json.dumps({"error": str(e)}),
+                                "tool_call_id": tool_call["id"]
+                            })
+                    else:
+                        if self.debug:
+                            print(f"   ❌ Tool '{function_name}' not found")
+                        tool_results.append({
+                            "role": "tool",
+                            "content": json.dumps({"error": f"Tool '{function_name}' not found"}),
+                            "tool_call_id": tool_call["id"]
+                        })
             
             # Add tool results to conversation (after assistant message with tool_calls)
             self.conversation_history.extend(tool_results)
             
             if self.debug:
-                print(f"\n🔍 [DEBUG] Getting final response from LLM with tool results...")
+                if len(tool_results) > 1:
+                    print(f"\n✅ Completed {len(tool_results)} tool call(s)")
+                print(f"🔍 [DEBUG] Getting final response from LLM with tool results...")
             
             # Get final response from LLM with tool results
             final_response = self.llm_provider(self.conversation_history, available_tools)
